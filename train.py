@@ -54,7 +54,17 @@ def train(model,run, optimizer_name):
 
 
     if optimizer_name == 'adamw':
-        optimizer = optim.AdamW(model.parameters(), lr=3e-4)
+        param_configs = [
+            *param_configs,
+            dict(params=conv_params, lr=0.24, momentum=0.6, nesterov=True),
+        ]
+        optimizer = [optim.AdamW(param_configs, fused=True)]
+    elif optimizer_name == 'sgd':
+        param_configs = [
+            *param_configs,
+            dict(params=conv_params, lr=0.24, momentum=0.6, nesterov=True),
+        ]
+        optimizer = [optim.SGD(param_configs, momentum=0.85, nesterov=True, fused=True)]
     elif optimizer_name == 'muon':
         optimizer1 = optim.SGD(param_configs, momentum=0.85, nesterov=True, fused=True)
         optimizer2 = Muon(conv_params, lr=0.24, momentum=0.6, nesterov=True)
