@@ -1,0 +1,25 @@
+1. ALL OPTIMIZATIONS WITH MUON
+Training with muon optimizer for warmup
+Time taken to initialize whitening: 0.12 seconds
+Epoch 1/8 | | Train Acc: 0.098 | Val Acc: 0.089 | Time: 12.46 seconds
+Epoch 2/8 | | Train Acc: 0.096 | Val Acc: 0.107 | Time: 13.56 seconds
+Epoch 3/8 | | Train Acc: 0.097 | Val Acc: 0.104 | Time: 14.66 seconds
+Epoch 4/8 | | Train Acc: 0.096 | Val Acc: 0.096 | Time: 19.88 seconds
+Epoch 5/8 | | Train Acc: 0.101 | Val Acc: 0.088 | Time: 20.92 seconds
+Epoch 6/8 | | Train Acc: 0.102 | Val Acc: 0.112 | Time: 21.96 seconds
+Epoch 7/8 | | Train Acc: 0.099 | Val Acc: 0.111 | Time: 23.01 seconds
+Epoch 8/8 | | Train Acc: 0.105 | Val Acc: 0.113 | Time: 24.05 seconds
+Time taken to train: 24.05 seconds
+TTA Val Acc: 0.111 | Time: 4.14 seconds
+Training with muon optimizer for train
+Time taken to initialize whitening: 0.00 seconds
+Epoch 1/8 | | Train Acc: 0.729 | Val Acc: 0.623 | Time: 1.13 seconds
+Epoch 2/8 | | Train Acc: 0.808 | Val Acc: 0.739 | Time: 2.26 seconds
+Epoch 3/8 | | Train Acc: 0.855 | Val Acc: 0.817 | Time: 3.39 seconds
+Epoch 4/8 | | Train Acc: 0.887 | Val Acc: 0.877 | Time: 4.46 seconds
+Epoch 5/8 | | Train Acc: 0.905 | Val Acc: 0.890 | Time: 5.52 seconds
+Epoch 6/8 | | Train Acc: 0.934 | Val Acc: 0.901 | Time: 6.59 seconds
+Epoch 7/8 | | Train Acc: 0.957 | Val Acc: 0.925 | Time: 7.66 seconds
+Epoch 8/8 | | Train Acc: 0.980 | Val Acc: 0.934 | Time: 8.73 seconds
+Time taken to train: 8.73 seconds
+TTA Val Acc: 0.942 | Time: 0.36 seconds

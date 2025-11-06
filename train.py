@@ -4,108 +4,116 @@ import torch.optim as optim
 import time
 import torchvision
 import torchvision.transforms as transforms
-from muon import Muon
-
+import torch.nn.functional as F
 
 from model import Model
+from dataloader import DataLoader
+from muon_optim import Muon
+from evaluate import evaluate
 
+from math import ceil
 
+starter = torch.cuda.Event(enable_timing=True)
+finisher = torch.cuda.Event(enable_timing=True)
 
+def start_timer():
+    starter.record()
 
-transforms = transforms.Compose([
-    transforms.ToTensor(),
-    transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
-])
+def end_timer():
+    finisher.record()
+    torch.cuda.synchronize()
+    return starter.elapsed_time(finisher)
 
-trainset = torchvision.datasets.CIFAR10(root='/scratch/ks02450/data', train=True, download=True, transform=transforms)
-trainloader = torch.utils.data.DataLoader(trainset, batch_size=4, shuffle=True, num_workers=2)
-
-testset = torchvision.datasets.CIFAR10(root='/scratch/ks02450/data', train=False, download=True, transform=transforms)
-testloader = torch.utils.data.DataLoader(testset, batch_size=4, shuffle=False, num_workers=2)
-
-def train_and_evaluate(model, optimizer_list, target_accuracy=0.70, max_epochs=10):
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    print(f"Training on {device}")
-    model.to(device)
+def train(model,run, optimizer_name):
+    print(f"Training with {optimizer_name} optimizer for {run}")
+    time_seconds = 0
     
-    criterion = nn.CrossEntropyLoss()
-    start_time = time.time()
-    
-    for epoch in range(max_epochs):
-        running_loss = 0.0
-        for i, data in enumerate(trainloader, 0):
-            inputs, labels = data[0].to(device), data[1].to(device)
-            
-            # Zero gradients for all optimizers
-            for opt in optimizer_list:
-                opt.zero_grad()
+    BATCH_SIZE = 2000
+    BIAS_LR = 0.053
+    HEAD_LR = 0.67
+    WEIGHT_DECAY = 2e-6 * BATCH_SIZE
 
-            outputs = model(inputs)
-            loss = criterion(outputs, labels)
-            
+    test_loader = DataLoader(path='cifar10', batch_size=128, train=False)
+    train_loader = DataLoader(path='cifar10', batch_size=BATCH_SIZE, aug={'flip': True, 'translate': 2})
+
+    if run == "warmup":
+        train_loader.labels = torch.randint(0, 10, size=(len(train_loader.labels),), device=train_loader.labels.device)
+    
+    total_train_steps = ceil(8 * len(train_loader))
+    whiten_bias_train_steps = ceil(3 * len(train_loader))
+
+
+    conv_params = [p for p in model.parameters() if len(p.shape) == 4 and p.requires_grad]
+    norm_params = [p for n, p in model.named_parameters() if 'norm' in n and p.requires_grad]
+
+    param_configs = [
+        dict(params=[model.whiten.bias], lr=BIAS_LR,  weight_decay=WEIGHT_DECAY/BIAS_LR),
+        dict(params=norm_params, lr=BIAS_LR, weight_decay=WEIGHT_DECAY/BIAS_LR),
+        dict(params=[model.head.weight], lr=HEAD_LR, weight_decay=WEIGHT_DECAY/HEAD_LR),
+    ]
+
+
+    if optimizer_name == 'adamw':
+        optimizer = optim.AdamW(model.parameters(), lr=3e-4)
+    elif optimizer_name == 'muon':
+        optimizer1 = optim.SGD(param_configs, momentum=0.85, nesterov=True, fused=True)
+        optimizer2 = Muon(conv_params, lr=0.24, momentum=0.6, nesterov=True)
+        optimizer = [optimizer1, optimizer2]
+    
+    for opt in optimizer:
+        for grp in opt.param_groups:
+            grp['initial_lr'] = grp['lr']
+
+    model.reset()
+    step = 0
+
+    start_timer()
+    train_images = train_loader.normalize(train_loader.images[:5000])
+    model.init_whiten(train_images)
+    t = end_timer()
+    time_seconds += 1e-3 * t
+    print(f"Time taken to initialize whitening: {time_seconds:.2f} seconds")
+    time_seconds = 0
+
+    for epoch in range(ceil(total_train_steps/ len(train_loader))):
+        start_timer()
+        model.train()
+        for images, labels in train_loader:
+            outputs = model(images, whiten_bias_grad=(step < whiten_bias_train_steps))
+            loss = F.cross_entropy(outputs, labels, label_smoothing=0.2, reduction='sum')
             loss.backward()
+            # Detach loss for logging to avoid issues after backward()
+           
+            if optimizer_name == 'muon':
+                for group in optimizer[0].param_groups[:1]:
+                    group["lr"] = group["initial_lr"] * (1 - step / whiten_bias_train_steps)
+                for group in optimizer[0].param_groups[1:]+optimizer[1].param_groups:
+                    group["lr"] = group["initial_lr"] * (1 - step / total_train_steps)
             
-            # Step for all optimizers
-            for opt in optimizer_list:
+            for opt in optimizer:
                 opt.step()
             
-            running_loss += loss.item()
+            model.zero_grad(set_to_none=True)
+            step += 1
 
-        # --- Validation ---
-        correct = 0
-        total = 0
-        with torch.no_grad():
-            for data in testloader:
-                images, labels = data[0].to(device), data[1].to(device)
-                outputs = model(images)
-                _, predicted = torch.max(outputs.data, 1)
-                total += labels.size(0)
-                correct += (predicted == labels).sum().item()
-        
-        accuracy = correct / total
-        print(f"Epoch {epoch+1}/{max_epochs} | Loss: {running_loss / len(trainloader):.3f} | Val Accuracy: {accuracy:.4f}")
-        
-        if accuracy >= target_accuracy:
-            print(f"Reached target accuracy of {target_accuracy*100}%!")
-            break
-            
-    end_time = time.time()
-    total_time = end_time - start_time
-    print(f"Finished Training. Total time: {total_time:.2f} seconds")
-    return total_time, accuracy
+            if step >= total_train_steps:
+                break
+        t = end_timer()
+        time_seconds += 1e-3 * t
+        train_acc = (outputs.detach().argmax(1) == labels).float().mean().item()
+        val_acc = evaluate(model, test_loader, tta_level=0)
+        print(f"Epoch {epoch+1}/{ceil(total_train_steps/ len(train_loader))} | | Train Acc: {train_acc:.3f} | Val Acc: {val_acc:.3f} | Time: {time_seconds:.2f} seconds")
+    
+    print(f"Time taken to train: {time_seconds:.2f} seconds")
+    time_seconds = 0
+    start_timer()
+    tta_val_acc = evaluate(model, test_loader, tta_level=2)
+    t = end_timer()
+    time_seconds += 1e-3 * t
+    print(f"TTA Val Acc: {tta_val_acc:.3f} | Time: {time_seconds:.2f} seconds")
 
-if __name__ == "__main__":
-    print("--- Starting Test 1: Baseline (AdamW) ---")
-    model_adamw = Model()
-    # AdamW optimizes ALL parameters
-    optimizer_adamw = optim.AdamW(model_adamw.parameters(), lr=1e-3)
-    time_adamw, acc_adamw = train_and_evaluate(model_adamw, [optimizer_adamw], target_accuracy=0.70)
-    print(f"AdamW Result: {time_adamw:.2f}s, Final Accuracy: {acc_adamw:.4f}\n")
+    return tta_val_acc
 
 
-    # === Test 2: Muon + AdamW ===
-    print("--- Starting Test 2: Muon + AdamW ---")
-    model_muon = Model()
-
-    # As per the article, Muon optimizes hidden 2D/4D layers.
-    # AdamW optimizes the input/output layers, biases, and any other parameters (like batch norm, though we don't have them here).
-    muon_params = []
-    adamw_params = []
-    for name, param in model_muon.named_parameters():
-        print(name)
-        if 'conv' in name or 'fc' in name:
-            muon_params.append(param)
-        else:
-            adamw_params.append(param)
-
-    optimizer_muon = Muon(muon_params, lr=1e-3, momentum=0.9) # Using default momentum
-    optimizer_adamw_combo = optim.AdamW(adamw_params, lr=1e-3)
-
-    time_muon, acc_muon = train_and_evaluate(model_muon, [optimizer_muon, optimizer_adamw_combo], target_accuracy=0.70)
-    print(f"Muon+AdamW Result: {time_muon:.2f}s, Final Accuracy: {acc_muon:.4f}\n")
 
 
-    # --- 5. Comparison ---
-    print("--- Results ---")
-    print(f"AdamW (Baseline): {time_adamw:.2f} seconds to reach {acc_adamw*100:.2f}%")
-    print(f"Muon + AdamW:     {time_muon:.2f} seconds to reach {acc_muon*100:.2f}%")
